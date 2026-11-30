@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.coverage
+
+# Secrets & local env
+.env
+.env.*
+
+# Raw third-party datasets (never commit due to licensing & size)
+data/raw/*
+!data/raw/.gitkeep
+*.csv
+*.zip
+*.xls
+*.xlsx
+*.feather
+
+# Allow only small synthetic sample fixture for CI tests
+*.parquet
+!data/sample/home_credit_sample.parquet
+
+# Notebooks & OS
+.ipynb_checkpoints/
+.DS_Store
+Thumbs.db
