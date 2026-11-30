@@ -162,11 +162,11 @@ def fit_causal_forest(X: np.ndarray, W: np.ndarray, Y: np.ndarray) -> FittedEsti
         min_samples_leaf=20,
         max_depth=None,
         honest=True,
+        n_jobs=-1,
         random_state=RANDOM_STATE,
     )
     est.fit(X, W, Y)
     return FittedEstimator("Causal Forest", est, lambda Xn: est.predict(Xn).ravel())
-
 
 ALL_ESTIMATORS: dict[str, Callable[[np.ndarray, np.ndarray, np.ndarray], FittedEstimator]] = {
     "S-Learner": fit_s_learner,

@@ -1,0 +1,475 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{hyperref}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black,
+    pdftitle={Causal Uplift Modeling, Basel IRB Economic Optimization, and AI Governance for Debt Restructuring Portfolios},
+    pdfauthor={Antonio Aguilera Gonzalez}
+}
+
+\title{\textbf{Causal Uplift Modeling, Basel IRB Economic Optimization, and AI Governance for Debt Restructuring Portfolios}}
+
+\author{
+    Antonio Aguilera Gonz\'alez\\
+    \textit{Independent Researcher}\\
+    \texttt{antonioaguileragonzalez2@gmail.com}
+}
+
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Retail credit collections and debt restructuring teams routinely allocate finite forbearance budgets using predictive Probability of Default (PD) scores. However, baseline risk prediction does not identify which borrowers respond causally to financial relief: targeting structurally insolvent accounts or self-curing borrowers destroys portfolio value. We present an open-source, reproducible framework that integrates multi-estimator Conditional Average Treatment Effect (CATE) estimation, Basel Foundation Internal Ratings-Based (IRB) economic optimization, and regulatory AI governance aligned with the EU AI Act (Annex III), EBA Guidelines, and SR 11-7. Across six estimator families (S-, T-, X-, R-, DR-learners, and honest Causal Forests) evaluated via strict 5-fold stratified out-of-fold (OOF) cross-validation over four public benchmarks---Home Credit ($n=307{,}511$), Give Me Some Credit ($n=150{,}000$), Orange Belgium randomized retention ($n=11{,}896$), and Lending Club observational hardship logs ($n=1{,}345{,}310$)---we report four primary empirical findings. First, under Basel IRB calibration ($\text{LGD}=45\%$, restructuring cost ratio $5\%$, break-even uplift $11.11\%$), the CATE-optimal policy generates $+\$63.59\text{M}$ in realized incremental portfolio value on Home Credit (treating $23{,}684$ accounts), whereas prioritizing by baseline risk destroys $-\$75.63\text{M}$ (a $+\$139.22\text{M}$ swing) and indiscriminate treatment up to budget destroys $-\$652.06\text{M}$. Second, enforcing $[0.02, 0.98]$ propensity-score trimming is a mandatory numerical invariant: untrimmed R-learner and DR-learner suffer extreme OOF RMSE explosions ($97.36$ and $1.53$, respectively) that drop to $0.0615$ and $0.0677$ upon trimming. Third, no single estimator dominates across data regimes, and raw asymptotic 95\% Causal Forest confidence intervals achieve only $85.25\%$ empirical OOF coverage. Fourth, post-allocation \texttt{Fairlearn} audits expose indirect disparate impact across regional ratings (demographic parity ratio $0.4567 < 0.80$) and age brackets ($0.6397 < 0.80$) even when sensitive attributes exhibit negligible direct causal SHAP importance, demonstrating that causal explainability must be paired with explicit allocation fairness auditing. Code, tests, and an interactive calibration simulator are publicly available.\footnote{Source code and reproducibility suite: \url{https://github.com/antonioag14math/causal-uplift-credit-governance}. Live interactive policy simulator: \url{https://causal-uplift-credit-governance.streamlit.app/}.}
+\end{abstract}
+
+\noindent\textbf{Keywords:} Causal Inference, Uplift Modeling, Credit Risk, Debt Restructuring, Basel IRB, AI Governance, EU AI Act, Model Risk Management.
+
+% ============================================================================
+\section{Introduction}
+% ============================================================================
+
+Consumer credit portfolios routinely deploy restructuring interventions---payment holidays, term extensions, interest rate reductions, or partial principal write-offs---to mitigate expected credit losses among delinquent borrowers. In operational banking practice, allocation is predominantly driven by predictive Probability of Default (PD) models estimating $P(Y = 0 \mid X = x)$, where $Y \in \{0,1\}$ denotes loan repayment. Accounts with the highest predicted default probability are ranked first and offered relief until operational capacity or forbearance budgets are exhausted.
+
+This correlational paradigm conflates \emph{baseline risk} with \emph{intervention responsiveness}. Under the Neyman--Rubin potential outcomes framework \cite{rubin1974}, each borrower $i$ is characterized by two potential repayment outcomes $(Y_i(0), Y_i(1))$ under control ($W_i = 0$) and restructuring ($W_i = 1$). Borrowers partition into four behavioral segments: \emph{Sure Things} (who recover without relief), \emph{Lost Causes} (who default regardless of relief), \emph{Persuadables} (liquidity-constrained borrowers whose recovery depends on the intervention), and \emph{Sleeping Dogs} (for whom contact or modification worsens performance). A PD score ranks \emph{Lost Causes} at the top alongside high-risk \emph{Persuadables}, allocating scarce restructuring capital to accounts with negligible or sub-threshold causal lift.
+
+The decision-relevant estimand is the Conditional Average Treatment Effect (CATE):
+\begin{equation}
+\tau(x) = \mathbb{E}\big[Y(1) - Y(0) \mid X = x\big].
+\label{eq:cate}
+\end{equation}
+Yet deploying CATE estimators in regulated retail banking introduces severe methodological and governance hazards rarely addressed jointly in empirical literature: inverse-propensity instability in orthogonal learners, ranking reversals across sample sizes and treatment imbalances, finite-sample undercoverage of asymptotic confidence intervals, unobserved confounding in observational hardship logs, and disparate allocation impacts under the EU AI Act (Annex III) \cite{euaiact2024}, EBA Guidelines on Loan Origination and Monitoring \cite{eba2020}, and Federal Reserve SR 11-7 \cite{sr117}.
+
+This paper makes four technical and empirical contributions:
+\begin{enumerate}
+    \item \textbf{Two-Layer + Observational Empirical Architecture:} We benchmark six CATE estimator families---S-learner, T-learner, X-learner \cite{kunzel2019}, R-learner \cite{nie2021}, doubly robust DR-learner \cite{kennedy2023}, and honest Causal Forests \cite{wager2018,athey2019}---under strict 5-fold stratified out-of-fold (OOF) cross-validation across two semi-synthetic credit portfolios with known ground truth (Layer A: Home Credit and Give Me Some Credit), one genuinely randomized retention trial (Layer B: Orange Belgium), and one large-scale observational credit hardship dataset (Lending Club).
+    \item \textbf{Basel IRB Economic Decision Layer:} We formulate budget-constrained debt restructuring as the linear-programming (LP) relaxation of a 0/1 knapsack problem calibrated to Basel Foundation IRB Loss Given Default ($\text{LGD}=45\%$) and quantify realized portfolio value against baseline-risk and uniform-treatment policies.
+    \item \textbf{Model Risk Diagnostics and Sensitivity Analysis:} We isolate propensity-score tail explosion in R- and DR-learners, audit empirical OOF coverage of Causal Forest confidence intervals, map estimator dominance regimes across three 1D sensitivity sweeps, and apply VanderWeele--Ding E-values \cite{vanderweele2017} to expose structural unconfoundedness violations in observational hardship data.
+    \item \textbf{Operational AI Governance:} We pair Causal SHAP decomposition directly on $\hat{\tau}(x)$ (rather than $\hat{Y}$) with \texttt{Fairlearn} post-allocation disparate-impact audits \cite{bird2020} and an EU AI Act Annex III Model Card, backed by a tested Python package, FastAPI endpoint, and live Streamlit simulator.
+\end{enumerate}
+
+% ============================================================================
+\section{Methodology}
+% ============================================================================
+
+\subsection{Identification Assumptions and Estimands}
+Let $(X_i, W_i, Y_i)_{i=1}^n$ denote i.i.d.\ borrower observations with pre-treatment covariates $X_i \in \mathbb{R}^p$, binary restructuring indicator $W_i \in \{0, 1\}$, and observed binary outcome $Y_i = W_i Y_i(1) + (1 - W_i) Y_i(0)$. Point identification of $\tau(x)$ in Eq.~\eqref{eq:cate} requires:
+\begin{enumerate}
+    \item \textbf{Consistency / SUTVA:} No interference across borrowers and no hidden versions of treatment.
+    \item \textbf{Conditional Ignorability (Unconfoundedness):} $\{Y(0), Y(1)\} \perp\!\!\!\perp W \mid X$.
+    \item \textbf{Positivity (Overlap):} $0 < e(x) = P(W = 1 \mid X = x) < 1$ for all $x$ in the support of $X$.
+\end{enumerate}
+In Layer A (semi-synthetic), ignorability and overlap hold by construction while real covariate distributions and correlations are preserved. In Layer B (Orange Belgium), randomization ensures ignorability. On Lending Club, we explicitly test whether static origination covariates suffice for ignorability and demonstrate empirically why they fail.
+
+\subsection{Layer A Semi-Synthetic Data Generating Process}
+To evaluate pointwise estimation error against known $\tau(x)$ over realistic, skewed, correlated retail credit covariates, we construct a semi-synthetic Data Generating Process (DGP) over Home Credit Default Risk ($n=307{,}511$, $p=10$ covariates) and Give Me Some Credit ($n=150{,}000$, $p=11$ covariates) with global random seed $42$.
+
+On Home Credit, the core covariates are three external bureau scores (\texttt{ext\_source\_1/2/3}), debt-to-income ratio (\texttt{dti}), \texttt{annual\_income}, \texttt{employment\_years}, \texttt{age\_years}, prior delinquencies (\texttt{n\_previous\_delinq}, mapped from \texttt{def\_30\_social\_circle}), \texttt{region\_rating} $\in \{1,2,3\}$, and \texttt{loan\_amount}. Let $\operatorname{std}(u) = (u - \bar{u})/(\hat{\sigma}_u + 10^{-8})$ and $\sigma(z) = (1 + e^{-z})^{-1}$. Standardized baseline risk $\tilde{s}(x) \in [-1,1]$ (higher values denoting higher risk) is defined as
+\begin{equation}
+r(x) = -\frac{1}{3}\sum_{k=1}^3 \texttt{ext\_source}_k + 0.15\,\texttt{n\_previous\_delinq} + 0.10\,\operatorname{std}(\texttt{dti}), \qquad
+\tilde{s}(x) = \tanh\!\big(\operatorname{std}(r(x))\big).
+\end{equation}
+Historical treatment propensity incorporates nonlinear risk targeting and leverage:
+\begin{equation}
+e(x) = \operatorname{clip}\!\Big(\sigma\big((-1.6 + \delta) + 1.8\,\tilde{s}(x) - 0.9\,\tilde{s}(x)^2 + 0.3\,\operatorname{std}(\texttt{dti})\big),\; 0.02,\; 0.85\Big),
+\label{eq:propensity}
+\end{equation}
+with baseline intercept shift $\delta = 0$. Exposure severity is defined by $\tilde{\text{sev}}(x) = \tanh(\operatorname{std}(\operatorname{std}(\ln \texttt{loan\_amount}) + 0.5\,\operatorname{std}(\texttt{n\_previous\_delinq})))$. The ground-truth CATE exhibits a hump-shaped response over baseline risk (capturing the \emph{Sure Things} / \emph{Persuadables} / \emph{Lost Causes} transition), a leverage--severity interaction, and diminishing lift under high propensity:
+\begin{equation}
+\tau(x) = \tau_{\max}\,\sigma\!\Big(\gamma_0 + \gamma_1 \tilde{s}(x) - \gamma_2 \tilde{s}(x)^2 + \gamma_3\,\widetilde{\text{DTI}}(x)\,\tilde{\text{sev}}(x)\Big)\,\big(1 - e(x)\big)^{\gamma_4},
+\label{eq:dgp_tau}
+\end{equation}
+with default parameters $\tau_{\max}=0.22$, $\gamma_0=-0.3$, $\gamma_1=2.2$, $\gamma_2=2.0$, $\gamma_3=1.4$, and $\gamma_4=0.6$. Potential repayment probabilities are $p_0(x) = \sigma(1.1 - 2.4\,\tilde{s}(x))$ and $p_1(x) = \operatorname{clip}(p_0(x) + \tau(x), 0, 1)$, generating $W \sim \operatorname{Bernoulli}(e(x))$, $Y(w) \sim \operatorname{Bernoulli}(p_w(x))$, and $Y = W Y(1) + (1-W)Y(0)$. On Home Credit, this yields true $\text{ATE} = 0.0683$ and treatment rate $17.85\%$; on Give Me Some Credit, true $\text{ATE} = 0.0568$ and treatment rate $16.5\%$.
+
+\subsection{CATE Estimators and Out-of-Fold Protocol}
+We evaluate six estimator families under a unified API with identical gradient-boosted regression tree base learners (\texttt{GradientBoostingRegressor}, $200$ trees, \texttt{max\_depth=3}, learning rate $0.05$, \texttt{subsample=0.8}):
+\begin{itemize}
+    \item \textbf{S-Learner:} Single outcome model $\hat{\mu}(x, w)$ trained jointly on $(X, W)$; $\hat{\tau}(x) = \hat{\mu}(x, 1) - \hat{\mu}(x, 0)$ \cite{kunzel2019}.
+    \item \textbf{T-Learner:} Separate models $\hat{\mu}_1(x)$ and $\hat{\mu}_0(x)$ fitted on treated and control arms \cite{kunzel2019}.
+    \item \textbf{X-Learner:} Two-stage imputed-effect learner combining cross-arm counterfactual residuals weighted by logistic propensity $\hat{e}(x)$ \cite{kunzel2019}.
+    \item \textbf{R-Learner (\texttt{NonParamDML}):} Robinson orthogonalization minimizing residualized loss with propensity probabilities clipped to $[0.02, 0.98]$ via a custom clone-safe \texttt{ClippedPropensityClassifier} \cite{nie2021}.
+    \item \textbf{DR-Learner:} Doubly robust pseudo-outcome regression with default propensity floor \texttt{min\_propensity=0.02} \cite{kennedy2023}.
+    \item \textbf{Causal Forest:} Honest generalized random forest ($800$ trees, \texttt{min\_samples\_leaf=20}, \texttt{honest=True}) exposing native asymptotic 95\% confidence intervals ($\alpha = 0.05$) \cite{wager2018,athey2019}.
+\end{itemize}
+
+All predictions $\hat{\tau}_i$ are generated strictly out-of-fold via 5-fold stratified cross-validation (\texttt{StratifiedKFold} stratified on $W$). In Layer A, we evaluate bias, RMSE, MAE, Spearman rank correlation $\rho_S(\hat{\tau}, \tau)$, and ATE error. In Layer B (Orange Belgium churn, where $Y=1$ denotes churn), we order accounts descending by $-\hat{\tau}_i$ with retention outcome $Y^+ = 1 - Y$ and compute the Qini curve and Area Under the Uplift Curve (AUUC) \cite{radcliffe2007}:
+\begin{equation}
+Q(k) = \sum_{j=1}^k Y^+_{(j)} W_{(j)} - \left(\sum_{j=1}^k Y^+_{(j)}(1 - W_{(j)})\right)\frac{\sum_{j=1}^k W_{(j)}}{\max\!\big(\sum_{j=1}^k (1 - W_{(j)}),\, 1\big)}.
+\end{equation}
+
+\subsection{Basel IRB Economic Decision Layer}
+Let $V(x)$ denote the economic value recovered when a borrower avoids default and $c(x)$ the operational plus concession cost of restructuring. Treating borrower $x$ yields expected net incremental value:
+\begin{equation}
+\Delta V(x) = V(x)\,\hat{\tau}(x) - c(x), \qquad \Delta V(x) > 0 \iff \hat{\tau}(x) > \tau^*(x) \equiv \frac{c(x)}{V(x)}.
+\label{eq:delta_v}
+\end{equation}
+Under a finite restructuring budget $B$, the institution solves the binary knapsack problem:
+\begin{equation}
+\max_{z \in \{0,1\}^n} \sum_{i=1}^n z_i\,\big(V(x_i)\hat{\tau}(x_i) - c(x_i)\big) \quad \text{s.t.} \quad \sum_{i=1}^n z_i c(x_i) \le B.
+\label{eq:knapsack}
+\end{equation}
+The LP relaxation admits a greedy Dantzig solution: sort borrowers descending by their benefit-to-cost priority ratio
+\begin{equation}
+\rho(x_i) = \frac{V(x_i)\,\hat{\tau}(x_i)}{c(x_i)},
+\end{equation}
+and assign $z_i = 1$ sequentially while both cumulative cost remains within $B$ and $\Delta V(x_i) > 0$.
+
+For default calibration, we adopt the Basel Foundation IRB benchmark for senior unsecured retail/corporate exposures ($\text{LGD} = 45\%$) \cite{bcbs2006}, setting $V(x_i) = 0.45 \cdot \text{EAD}_i$, restructuring cost ratio $c(x_i) = 0.05 \cdot \text{EAD}_i$, and budget $B = 0.20 \sum_i c(x_i)$. This yields a constant break-even uplift threshold $\tau^* = 0.05 / 0.45 \approx 11.11\%$. Portfolio expected loss reduction under Basel IRB is $\Delta \text{EL} = \sum_{i=1}^n z_i \max(\hat{\tau}_i, 0)\,\text{LGD}_i\,\text{EAD}_i$. Policy value is evaluated out-of-fold against ground-truth $\tau(x_i)$: $\sum_i z_i (V(x_i)\tau(x_i) - c(x_i))$.
+
+\subsection{Observational Calibration, Causal SHAP, and Fairness Governance}
+For the Lending Club observational benchmark, we avoid class-reweighted propensity classifiers (\texttt{class\_weight="balanced"}), which distort calibration under rare treatments ($0.43\%$ treated). Instead, we estimate 5-fold cross-fitted logistic propensity and outcome models with standardized covariates, compute covariate Standardized Mean Differences (SMD), normalized H\'ajek IPW, and cross-fitted doubly robust AIPW scores:
+\begin{equation}
+\hat{\psi}_i = \big(\hat{\mu}_1(X_i) - \hat{\mu}_0(X_i)\big) + \frac{W_i (Y_i - \hat{\mu}_1(X_i))}{\tilde{e}(X_i)} - \frac{(1-W_i)(Y_i - \hat{\mu}_0(X_i))}{1 - \tilde{e}(X_i)},
+\end{equation}
+with $\tilde{e}(X_i) = \operatorname{clip}(\hat{e}(X_i), 0.001, 0.999)$. Sensitivity to unmeasured confounding is quantified via VanderWeele--Ding E-values \cite{vanderweele2017}: $\text{E-value}(\text{RR}) = \text{RR}^* + \sqrt{\text{RR}^*(\text{RR}^* - 1)}$, where $\text{RR}^* = \max(\text{RR}, 1/\text{RR})$.
+
+For governance, we compute \textbf{Causal SHAP} values \cite{lundberg2017} by fitting a tree surrogate directly to $(X, \hat{\tau})$ and applying \texttt{TreeExplainer}, explaining why an intervention works rather than baseline default probability. Finally, we audit the final treatment allocation vector $z_i$ via \texttt{Fairlearn} \cite{bird2020} across \texttt{region\_rating} and \texttt{age\_years} brackets using Demographic Parity Difference ($\text{DP}_{\text{diff}}$) and Demographic Parity Ratio ($\text{DP}_{\text{ratio}}$) against the regulatory four-fifths ($0.80$) disparate-impact benchmark.
+
+% ============================================================================
+\section{Empirical Results}
+% ============================================================================
+
+\subsection{Layer A: Semi-Synthetic Credit Portfolios (Home Credit and GMSC)}
+Tables~\ref{tab:hc_metrics} and~\ref{tab:gmsc_metrics} summarize 5-fold OOF estimation performance across all six estimator families on Home Credit ($n=307{,}511$) and Give Me Some Credit ($n=150{,}000$).
+
+\begin{table}[H]
+\centering
+\caption{5-fold OOF CATE performance on Home Credit ($n=307{,}511$, true $\text{ATE}=0.0683$, treatment rate $17.85\%$), sorted by RMSE.}
+\label{tab:hc_metrics}
+\begin{tabular}{lrrrrrr}
+\toprule
+Estimator & Bias & RMSE & MAE & Spearman $\rho_S$ & ATE Error & Est. ATE \\
+\midrule
+X-Learner     & $-0.00100$ & $\mathbf{0.03955}$ & $0.03256$ & $0.5135$ & $\mathbf{-0.00100}$ & $0.06728$ \\
+S-Learner     & $-0.01756$ & $0.03989$ & $0.03236$ & $0.6517$ & $-0.01756$ & $0.05071$ \\
+Causal Forest & $-0.02586$ & $0.04748$ & $0.03528$ & $0.5799$ & $-0.02586$ & $0.04242$ \\
+T-Learner     & $-0.00885$ & $0.05148$ & $0.04113$ & $0.3381$ & $-0.00885$ & $0.05942$ \\
+R-Learner     & $-0.00196$ & $0.06151$ & $0.03151$ & $0.5906$ & $-0.00196$ & $0.06632$ \\
+DR-Learner    & $-0.00517$ & $0.06765$ & $\mathbf{0.02950}$ & $\mathbf{0.6915}$ & $-0.00517$ & $0.06311$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{5-fold OOF CATE performance on Give Me Some Credit ($n=150{,}000$, true $\text{ATE}=0.0568$, treatment rate $16.5\%$), sorted by RMSE.}
+\label{tab:gmsc_metrics}
+\begin{tabular}{lrrrrrr}
+\toprule
+Estimator & Bias & RMSE & MAE & Spearman $\rho_S$ & ATE Error & Est. ATE \\
+\midrule
+S-Learner     & $-0.00134$ & $\mathbf{0.02500}$ & $0.02095$ & $\mathbf{0.8088}$ & $-0.00134$ & $0.05547$ \\
+X-Learner     & $0.00237$  & $0.02805$ & $0.01995$ & $0.7571$ & $0.00237$  & $0.05919$ \\
+T-Learner     & $-0.00375$ & $0.03303$ & $0.02240$ & $0.6996$ & $-0.00375$ & $0.05306$ \\
+Causal Forest & $-0.00992$ & $0.03454$ & $0.02601$ & $0.6795$ & $-0.00992$ & $0.04690$ \\
+R-Learner     & $0.00126$  & $0.07442$ & $0.02220$ & $0.7214$ & $0.00126$  & $0.05807$ \\
+DR-Learner    & $\mathbf{0.00049}$ & $0.08447$ & $\mathbf{0.01953}$ & $0.7798$ & $\mathbf{0.00049}$ & $0.05730$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two critical patterns emerge. First, \textbf{estimator rankings depend on both dataset structure and loss metric}: X-Learner achieves the lowest RMSE ($0.03955$) and near-zero ATE error ($-0.00100$) on Home Credit, whereas S-Learner wins RMSE ($0.02500$) and rank correlation ($0.8088$) on GMSC. Second, \textbf{DR-Learner achieves the lowest MAE on both portfolios} ($0.02950$ on Home Credit; $0.01953$ on GMSC) and the highest Spearman rank correlation on Home Credit ($0.6915$), yet ranks last in RMSE ($0.06765$ and $0.08447$) due to heavy-tailed pseudo-outcome variance in low-propensity pockets. Figure~\ref{fig:true_vs_est} displays true versus OOF-estimated $\tau(x)$ for the RMSE-winning estimators on both portfolios.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures_docs/tau_true_vs_estimated_hc.pdf}
+    \caption{Home Credit (X-Learner, OOF).}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures_docs/tau_true_vs_estimated_gmsc.pdf}
+    \caption{Give Me Some Credit (S-Learner, OOF).}
+\end{subfigure}
+\caption{Ground-truth $\tau(x)$ versus 5-fold OOF estimated $\hat{\tau}(x)$ for the lowest-RMSE estimator on each Layer A portfolio.}
+\label{fig:true_vs_est}
+\end{figure}
+
+\subsection{Propensity-Score Trimming Diagnostics and CI Coverage Audit}
+Table~\ref{tab:trimming} quantifies the impact of enforcing the $[0.02, 0.98]$ propensity-trimming invariant on Home Credit. Without trimming, estimated propensity tails (Figure~\ref{fig:diag_ci}a) trigger catastrophic inverse-propensity variance: DR-Learner RMSE explodes $22.6\times$ (from $0.06765$ to $1.53149$) and Spearman correlation collapses from $0.6915$ to $0.2922$; R-Learner RMSE explodes $1{,}583\times$ (from $0.06151$ to $97.35691$) and even reverses the sign of the estimated ATE ($-0.09179$ vs.\ true $+0.0683$). In production credit pipelines, propensity trimming is therefore not a hyperparameter choice but a mandatory numerical safety invariant that must be enforced in automated unit tests.
+
+\begin{table}[H]
+\centering
+\caption{5-fold OOF diagnostic on Home Credit comparing DR- and R-learners before and after $[0.02, 0.98]$ propensity-score trimming.}
+\label{tab:trimming}
+\begin{tabular}{lrrrrrr}
+\toprule
+Estimator Variant & Bias & RMSE & MAE & Spearman $\rho_S$ & Est. ATE \\
+\midrule
+DR-Learner (untrimmed, $10^{-6}$)    & $-0.00602$ & $1.53149$  & $0.04773$ & $0.2922$ & $0.06226$ \\
+DR-Learner (trimmed, $0.02$)         & $-0.00517$ & $\mathbf{0.06765}$ & $\mathbf{0.02950}$ & $\mathbf{0.6915}$ & $0.06311$ \\
+\addlinespace
+R-Learner (untrimmed)                & $-0.16007$ & $97.35691$ & $0.94560$ & $0.5586$ & $-0.09179$ \\
+R-Learner (trimmed, $[0.02, 0.98]$)  & $\mathbf{-0.00196}$ & $\mathbf{0.06151}$ & $\mathbf{0.03151}$ & $\mathbf{0.5906}$ & $0.06632$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Auditing the native asymptotic 95\% confidence intervals of the honest Causal Forest on Home Credit reveals \textbf{empirical OOF coverage of $85.25\%$} (a $9.75$-percentage-point shortfall relative to nominal $95\%$) with a mean interval width of $0.1343$ (Figure~\ref{fig:diag_ci}b). Because honest forest intervals capture variance around $\mathbb{E}[\hat{\tau}(x)]$ without correcting finite-sample regularization bias (note the $-0.02586$ negative bias in Table~\ref{tab:hc_metrics}), raw intervals must not be presented to model-risk committees as calibrated regulatory uncertainty bounds without explicit debiasing or bootstrap recalibration.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures_docs/propensity_histogram.pdf}
+    \caption{Estimated propensity score distribution on Home Credit.}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures_docs/interval_width_vs_tau.pdf}
+    \caption{Causal Forest 95\% CI width vs.\ $\hat{\tau}$ (coverage $85.25\%$).}
+\end{subfigure}
+\caption{Model risk diagnostics on Home Credit: (a) propensity tail exposure driving inverse-propensity instability; (b) empirical undercoverage of raw Causal Forest asymptotic confidence intervals.}
+\label{fig:diag_ci}
+\end{figure}
+
+\subsection{Economic Policy Optimization under Basel IRB Calibration}
+Table~\ref{tab:policy} evaluates realized incremental portfolio value on Home Credit ($n=307{,}511$) using the OOF X-Learner predictions under default Basel Foundation IRB calibration ($\text{LGD}=45\%$, cost ratio $5\%$, budget $=20\%$ of total portfolio restructuring cost).
+
+\begin{table}[H]
+\centering
+\caption{Realized OOF economic policy comparison on Home Credit ($n=307{,}511$, Basel IRB proxy calibration: $\text{LGD}=45\%$, cost ratio $5\%$, break-even $\tau^*=11.11\%$).}
+\label{tab:policy}
+\begin{tabular}{lrr}
+\toprule
+Allocation Policy & Realized Incremental Value & Borrowers Treated \\
+\midrule
+\textbf{Optimal Policy ($\hat{\tau}$ knapsack LP)} & $\mathbf{+\$63{,}590{,}099}$ & $23{,}684$ \\
+Treat No One (baseline)                            & $\$0$                         & $0$ \\
+Prioritize by Base Risk (no CATE)                  & $-\$75{,}625{,}924$           & $55{,}139$ \\
+Treat All (up to budget)                           & $-\$652{,}060{,}476$          & $61{,}408$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The economic divergence is decisive. The CATE-optimal policy treats only $23{,}684$ accounts ($7.7\%$ of the portfolio), deliberately stopping before exhausting the operational budget once marginal $\Delta V(x_i) \le 0$, and generates $+\$63.59\text{M}$ in realized net value. By contrast, standard banking practice---prioritizing by baseline default risk up to budget ($55{,}139$ accounts)---destroys $-\$75.63\text{M}$ by targeting structurally insolvent \emph{Lost Causes} whose lift lies below the $11.11\%$ break-even threshold, representing a $+\$139.22\text{M}$ value gap relative to CATE optimization. Uniform treatment up to budget ($61{,}408$ accounts) destroys $-\$652.06\text{M}$.
+
+\subsection{Sensitivity Sweeps: Estimator Dominance Regimes}
+To test robustness beyond a single DGP point, Figure~\ref{fig:sweeps} and Table~\ref{tab:sweeps} present three 1D OOF sensitivity sweeps comparing S-Learner, X-Learner, and Causal Forest across interaction strength $\gamma_3$, sample size $n$, and treatment rate.
+
+\begin{table}[H]
+\centering
+\caption{5-fold OOF RMSE sensitivity sweeps on Home Credit covariates (base $n=50{,}000$ for Panels A and C; varying $n$ in Panel B).}
+\label{tab:sweeps}
+\begin{tabular}{lccccc}
+\toprule
+Sweep Parameter & Treatment Rate & True ATE & S-Learner & X-Learner & Causal Forest \\
+\midrule
+\multicolumn{6}{l}{\textit{Panel A: Interaction strength $\gamma_3$ ($n=50{,}000$)}} \\
+$\gamma_3 = 0.0$ & $17.89\%$ & $0.0585$ & $\mathbf{0.03314}$ & $0.05444$ & $0.06005$ \\
+$\gamma_3 = 1.4$ & $17.89\%$ & $0.0682$ & $\mathbf{0.04018}$ & $0.05590$ & $0.06422$ \\
+$\gamma_3 = 2.8$ & $17.89\%$ & $0.0777$ & $\mathbf{0.04898}$ & $0.05746$ & $0.06760$ \\
+$\gamma_3 = 4.2$ & $17.89\%$ & $0.0863$ & $\mathbf{0.05924}$ & $0.06098$ & $0.07623$ \\
+\midrule
+\multicolumn{6}{l}{\textit{Panel B: Sample size $n$ ($\gamma_3=1.4$, $\delta=0.0$)}} \\
+$n = 5{,}000$    & $18.02\%$ & $0.0682$ & $\mathbf{0.05406}$ & $0.12774$ & $0.11824$ \\
+$n = 20{,}000$   & $17.76\%$ & $0.0681$ & $\mathbf{0.04147}$ & $0.07250$ & $0.08686$ \\
+$n = 50{,}000$   & $17.89\%$ & $0.0682$ & $\mathbf{0.04018}$ & $0.05590$ & $0.06422$ \\
+$n = 150{,}000$  & $17.84\%$ & $0.0682$ & $\mathbf{0.04080}$ & $0.04149$ & $0.05717$ \\
+$n = 307{,}511$  & $17.85\%$ & $0.0683$ & $\mathbf{0.03814}$ & $0.03886$ & $0.04359$ \\
+\midrule
+\multicolumn{6}{l}{\textit{Panel C: Treatment imbalance intercept shift $\delta$ ($n=50{,}000$)}} \\
+$\delta = -2.0$  & $3.98\%$  & $0.0795$ & $\mathbf{0.04950}$ & $0.08865$ & $0.06632$ \\
+$\delta = -1.0$  & $8.34\%$  & $0.0758$ & $\mathbf{0.04421}$ & $0.07049$ & $0.06605$ \\
+$\delta = 0.0$   & $17.89\%$ & $0.0682$ & $\mathbf{0.04018}$ & $0.05590$ & $0.06422$ \\
+$\delta = +1.0$  & $32.69\%$ & $0.0559$ & $\mathbf{0.03973}$ & $0.04648$ & $0.07215$ \\
+$\delta = +2.0$  & $50.08\%$ & $0.0415$ & $\mathbf{0.03804}$ & $0.04744$ & $0.07545$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three operational lessons follow: (i) at small sample sizes ($n = 5{,}000$) or severe treatment scarcity ($3.98\%$ treated), S-Learner's implicit regularization prevents variance blowups that penalize X-Learner ($0.12774$ and $0.08865$); (ii) as $n$ scales past $150{,}000$ or heterogeneity strengthens ($\gamma_3 = 4.2$), X-Learner closes the RMSE gap while maintaining near-zero bias ($+0.00007$ at $\gamma_3=4.2$, vs.\ $-0.02036$ for S-Learner); and (iii) Causal Forest exhibits persistent shrinkage bias across regimes. Multi-estimator OOF benchmarking is therefore non-negotiable on any new portfolio.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures_docs/sweep_plots.pdf}
+\caption{1D OOF sensitivity sweeps on Home Credit across interaction strength $\gamma_3$ (left), sample size $n$ (center), and treatment rate imbalance (right).}
+\label{fig:sweeps}
+\end{figure}
+
+\subsection{Layer B: Real Randomized Retention Trial (Orange Belgium)}
+To validate ranking performance under genuine experimental treatment assignment without simulated potential outcomes, Table~\ref{tab:orange} reports 5-fold OOF AUUC on the Orange Belgium telecom churn uplift benchmark ($n=11{,}896$, randomized treatment rate $75.74\%$, $177$ PCA and categorical factor covariates) \cite{verhelst2023}.
+
+\begin{table}[H]
+\centering
+\caption{5-fold OOF uplift ranking performance on the randomized Orange Belgium Churn dataset ($n=11{,}896$, treatment rate $75.74\%$).}
+\label{tab:orange}
+\begin{tabular}{lrr}
+\toprule
+Estimator & OOF AUUC & Estimated ATE (Churn) \\
+\midrule
+S-Learner     & $\mathbf{20.7327}$ & $-0.00000$ \\
+Causal Forest & $10.3174$ & $-0.00442$ \\
+X-Learner     & $9.4347$  & $-0.01024$ \\
+R-Learner     & $8.6598$  & $-0.02293$ \\
+T-Learner     & $4.2826$  & $-0.00924$ \\
+DR-Learner    & $2.4366$  & $-0.01570$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+S-Learner achieves double the OOF AUUC ($20.7327$) of the runner-up Causal Forest ($10.3174$), whereas DR-Learner falls to $2.4366$ (Figure~\ref{fig:orange}a). Notably, S-Learner's estimated ATE shrinks almost entirely to zero ($-0.00000$), with Causal SHAP attributions on $\hat{\tau}$ of order $10^{-6}$ to $10^{-8}$ led by \texttt{PC129} ($1.07\times 10^{-6}$) and \texttt{PC57} ($4.32\times 10^{-8}$; Figure~\ref{fig:orange}b). This reveals an important nuance for practitioners: in high-dimensional, low-signal RCTs, strong shrinkage can preserve \emph{monotonic ranking} (high AUUC) while severely attenuating \emph{pointwise magnitudes}---rendering raw S-Learner estimates unsafe for absolute break-even thresholding ($\hat{\tau} > \tau^*$) without post-hoc calibration.
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}[b]{0.52\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures_docs/qini_curves.pdf}
+    \caption{5-fold OOF Qini curves across all six estimators.}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.45\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{figures_docs/shap_layer_b_orange.pdf}
+    \caption{Layer B Causal SHAP on S-Learner $\hat{\tau}(x)$.}
+\end{subfigure}
+\caption{Layer B empirical results on the randomized Orange Belgium Churn dataset ($n=11{,}896$).}
+\label{fig:orange}
+\end{figure}
+
+\subsection{Observational Limits: Lending Club Hardship Plans}
+Finally, we audit causal identifiability on $1{,}345{,}310$ resolved Lending Club loans, of which $5{,}754$ ($0.428\%$) enrolled in hardship modification plans. Table~\ref{tab:lc} reports severe pre-treatment imbalance across origination covariates---including loan grade ($\text{SMD}=+0.4544$), interest rate ($+0.4277$), FICO score ($-0.3863$), and loan amount ($+0.3315$)---alongside calibrated ATE estimates and E-value sensitivity.
+
+\begin{table}[H]
+\centering
+\caption{Observational audit on Lending Club resolved loans ($n=1{,}345{,}310$, $5{,}754$ hardship plans). Left: top-5 covariate imbalances (raw SMD). Right: calibrated 5-fold cross-fitted ATE and E-value sensitivity.}
+\label{tab:lc}
+\begin{tabular}{lr@{\qquad}lrrr}
+\toprule
+Covariate & Raw SMD & Estimation Method & ATE & SE & E-Value (RR) \\
+\midrule
+\texttt{grade\_ord} & $+0.4544$ & Raw Mean Difference & $-0.50814$ & --- & $4.8951$ ($0.3668$) \\
+\texttt{int\_rate}  & $+0.4277$ & IPW (Calibrated, H\'ajek) & $-0.48452$ & --- & --- \\
+\texttt{fico\_avg}  & $-0.3863$ & AIPW (Cross-Fitted, DR) & $-0.48110$ & $0.00698$ & $4.4319$ ($0.4004$) \\
+\texttt{loan\_amnt} & $+0.3315$ & & & & \\
+\texttt{dti}        & $+0.1468$ & & & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Even after cross-fitted doubly robust adjustment, hardship enrollment remains strongly associated with lower repayment ($\widehat{\text{ATE}}_{\text{AIPW}} = -0.48110 \pm 0.00698$; risk ratio $\text{RR} = 0.4004$), and propensity overlap is shifted heavily toward low probabilities (Figure~\ref{fig:lc_overlap}). Although the AIPW E-value of $4.43$ indicates that an unmeasured confounder would need at least a $4.43$-fold association with both treatment and default to nullify the effect, such confounding is structurally guaranteed in credit servicing: borrowers only qualify for hardship plans \emph{after} experiencing acute post-origination liquidity shocks (unemployment, medical emergencies, or early delinquency) unobserved in static origination snapshots. Observational hardship logs without longitudinal pre-hardship payment trajectories or randomized controlled pilots therefore cannot identify restructuring efficacy.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.68\textwidth]{figures_docs/propensity_overlap.pdf}
+\caption{Calibrated cross-fitted propensity score overlap (log scale) between hardship-treated and control borrowers on Lending Club ($n=1{,}345{,}310$).}
+\label{fig:lc_overlap}
+\end{figure}
+
+% ============================================================================
+\section{AI Governance: Causal Explainability and Fairness Audits}
+% ============================================================================
+
+Under EU AI Act Annex III, creditworthiness and portfolio decisioning engines constitute High-Risk AI Systems requiring transparent explanations, human-in-the-loop oversight, documented limitations, and bias monitoring. Figure~\ref{fig:hc_shap} shows Causal SHAP feature attributions computed directly on the Home Credit OOF X-Learner predictions $\hat{\tau}(x)$. Debt-to-income (\texttt{dti}, mean $|\text{SHAP}| = 0.01102$) and \texttt{loan\_amount} ($0.00797$) dominate heterogeneity---accurately recovering the leverage--severity interaction in Eq.~\eqref{eq:dgp_tau}---followed by \texttt{ext\_source\_2} ($0.00560$) and \texttt{annual\_income} ($0.00472$). Crucially, \texttt{region\_rating} exhibits virtually zero direct causal attribution ($0.00013$), and \texttt{age\_years} ranks eighth ($0.00101$).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{figures_docs/shap_layer_a_home_credit.pdf}
+\caption{Layer A Causal SHAP importance computed directly on Home Credit OOF X-Learner $\hat{\tau}(x)$, explaining drivers of restructuring responsiveness rather than baseline default probability.}
+\label{fig:hc_shap}
+\end{figure}
+
+However, auditing the resulting budget-constrained treatment allocation $z_i$ with \texttt{Fairlearn} (Table~\ref{tab:fairness}) exposes substantial indirect disparate impact across both attributes. Borrowers in \texttt{region\_rating=3} receive restructuring offers at $11.17\%$ versus $5.10\%$ in \texttt{region\_rating=1} ($\text{DP}_{\text{diff}} = 0.0607$, $\text{DP}_{\text{ratio}} = 0.4567 < 0.80$). Similarly, younger borrowers (aged 18--30) are treated at $10.42\%$ versus $6.66\%$ for ages 46--60 ($\text{DP}_{\text{diff}} = 0.0375$, $\text{DP}_{\text{ratio}} = 0.6397 < 0.80$). Both audits fail the four-fifths disparate-impact benchmark despite minimal direct SHAP weight, because economic thresholding ($\hat{\tau}(x) > 11.11\%$) amplifies cross-group differences in correlated financial covariates (\texttt{dti}, credit bureau scores, and loan size). This empirically proves that ``fairness through unawareness'' or feature-importance inspection alone is insufficient for regulatory compliance: credit committees must inspect post-allocation parity metrics alongside economic ROI.
+
+\begin{table}[H]
+\centering
+\caption{Post-allocation \texttt{Fairlearn} audit of the CATE-optimal restructuring policy on Home Credit ($n=307{,}511$). Both protected proxies fail the $0.80$ four-fifths rule despite negligible direct causal SHAP attribution.}
+\label{tab:fairness}
+\begin{tabular}{llrrrcc}
+\toprule
+Attribute & Group & $n$ & Treatment Rate & Mean $\hat{\tau}$ & $\text{DP}_{\text{diff}}$ & $\text{DP}_{\text{ratio}}$ (80\% Rule) \\
+\midrule
+\texttt{region\_rating} & Rating 1 & $32{,}197$  & $5.10\%$  & $0.0607$ & $0.0607$ & $0.4567$ (\textbf{Fail}) \\
+                        & Rating 2 & $226{,}984$ & $7.33\%$  & $0.0669$ & & \\
+                        & Rating 3 & $48{,}330$  & $11.17\%$ & $0.0734$ & & \\
+\midrule
+\texttt{age\_years}     & 18--30   & $45{,}186$  & $10.42\%$ & $0.0704$ & $0.0375$ & $0.6397$ (\textbf{Fail}) \\
+                        & 31--45   & $123{,}737$ & $7.83\%$  & $0.0681$ & & \\
+                        & 46--60   & $103{,}302$ & $6.66\%$  & $0.0658$ & & \\
+                        & 60+      & $35{,}286$  & $6.83\%$  & $0.0648$ & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Production Architecture, Limitations, and Conclusion}
+% ============================================================================
+
+To bridge empirical research and banking deployment, the entire pipeline is packaged as a modular, continuous-integration-verified Python library (\texttt{causal\_credit}) with automated unit tests validating the $[0.02, 0.98]$ propensity-trimming invariant, knapsack budget feasibility, and fairness audit invariants, complemented by a FastAPI scoring endpoint and an interactive Streamlit calibration sandbox (\url{https://causal-uplift-credit-governance.streamlit.app/}) allowing credit risk officers to stress-test LGD, restructuring cost ratios, and operational budgets in real time alongside an EU AI Act Annex III Model Card.
+
+\paragraph{Limitations.} Four practical limitations warrant caution. First, Layer A relies on semi-synthetic potential outcomes over real credit covariates; entity-specific deployment requires randomized controlled pilots (RCTs) or longitudinal pre-delinquency behavioral panels to satisfy conditional ignorability. Second, default Basel Foundation IRB parameters ($\text{LGD}=45\%$, $5\%$ restructuring cost) are illustrative benchmarks that must be recalibrated to local insolvency regimes and internal recovery curves. Third, static binary treatment ignores dynamic multi-period restructuring menus (e.g., term extension vs.\ rate cut). Fourth, when indirect disparate impact is detected in post-allocation audits, business justification or fairness-constrained optimization must be reviewed by legal and model-risk governance bodies prior to deployment.
+
+\paragraph{Conclusion.} Moving debt restructuring from default-risk prediction to causal uplift optimization unlocks substantial economic value---turning a $-\$75.63\text{M}$ loss into a $+\$63.59\text{M}$ gain on Home Credit under realistic Basel IRB economics---provided institutions enforce strict Model Risk safeguards: propensity-score trimming, multi-estimator 5-fold OOF benchmarking, empirical interval coverage audits, causal SHAP explainability, and post-allocation fairness auditing.
+
+% ============================================================================
+\begin{thebibliography}{99}
+
+\bibitem{athey2019}
+Athey, S., Tibshirani, J., \& Wager, S. (2019). Generalized random forests. \textit{The Annals of Statistics}, 47(2), 1148--1178.
+
+\bibitem{bcbs2006}
+Basel Committee on Banking Supervision (BCBS). (2006). \textit{International Convergence of Capital Measurement and Capital Standards: A Revised Framework (Basel II / Foundation IRB)}. Bank for International Settlements.
+
+\bibitem{bird2020}
+Bird, S., Dud\'ik, M., Edgar, R., Horn, B., Lutz, R., Milan, V., Sameki, M., Wallach, H., \& Walker, K. (2020). Fairlearn: A toolkit for assessing and improving fairness in AI. \textit{Microsoft Technical Report MSR-TR-2020-32}.
+
+\bibitem{eba2020}
+European Banking Authority (EBA). (2020). \textit{Guidelines on Loan Origination and Monitoring (EBA/GL/2020/06)}.
+
+\bibitem{euaiact2024}
+European Parliament and Council. (2024). \textit{Regulation (EU) 2024/1689 laying down harmonised rules on artificial intelligence (Artificial Intelligence Act)}, Annex III. Official Journal of the European Union.
+
+\bibitem{sr117}
+Board of Governors of the Federal Reserve System. (2011). \textit{Supervisory Guidance on Model Risk Management (SR 11-7)}.
+
+\bibitem{kennedy2023}
+Kennedy, E. H. (2023). Towards optimal doubly robust estimation of heterogeneous causal effects. \textit{Electronic Journal of Statistics}, 17(2), 3008--3049.
+
+\bibitem{kunzel2019}
+K\"unzel, S. R., Sekhon, J. S., Bickel, P. J., \& Yu, B. (2019). Metalearners for estimating heterogeneous treatment effects using machine learning. \textit{Proceedings of the National Academy of Sciences}, 116(10), 4156--4165.
+
+\bibitem{lundberg2017}
+Lundberg, S. M., \& Lee, S.-I. (2017). A unified approach to interpreting model predictions. \textit{Advances in Neural Information Processing Systems (NeurIPS)}, 30.
+
+\bibitem{nie2021}
+Nie, X., \& Wager, S. (2021). Quasi-oracle estimation of heterogeneous treatment effects. \textit{Biometrika}, 108(2), 299--319.
+
+\bibitem{radcliffe2007}
+Radcliffe, N. (2007). Using control groups to target on predicted lift: Building and assessing uplift models. \textit{Direct Marketing Analytics Journal}, 14--21.
+
+\bibitem{rubin1974}
+Rubin, D. B. (1974). Estimating causal effects of treatments in randomized and nonrandomized studies. \textit{Journal of Educational Psychology}, 66(5), 688--701.
+
+\bibitem{vanderweele2017}
+VanderWeele, T. J., \& Ding, P. (2017). Sensitivity analysis in observational research: Introducing the E-value. \textit{Annals of Internal Medicine}, 167(4), 268--274.
+
+\bibitem{verhelst2023}
+Verhelst, T., Mercier, D., Shrestha, A., \& Bontempi, G. (2023). Causal uplift modeling on real-world telecom churn (Orange Belgium benchmark). \textit{Data Mining and Knowledge Discovery}.
+
+\bibitem{wager2018}
+Wager, S., \& Athey, S. (2018). Estimation and inference of heterogeneous treatment effects using random forests. \textit{Journal of the American Statistical Association}, 113(523), 1228--1242.
+
+\end{thebibliography}
+
+\end{document}
